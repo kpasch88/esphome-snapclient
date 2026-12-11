@@ -131,29 +131,17 @@ static decoderData_t pcmChunk = {
  *
  */
 void time_sync_msg_cb(void *args) {
+  if (lwipNetconn == NULL) {
+    return;  // reconnect in progress; nothing to send on
+  }
+
   base_message_t base_message_tx;
-  //  struct timeval now;
   int64_t now;
-  // time_message_t time_message_tx = {{0, 0}};
   int rc1;
-
-  // causes kernel panic, which shouldn't happen though?
-  // Isn't it called from timer task instead of ISR?
-  // xSemaphoreGive(timeSyncSemaphoreHandle);
-
-  //  result = gettimeofday(&now, NULL);
-  ////  ESP_LOGI(TAG, "time of day: %d", (int32_t)now.tv_sec +
-  ///(int32_t)now.tv_usec);
-  //  if (result) {
-  //    ESP_LOGI(TAG, "Failed to gettimeofday");
-  //
-  //    return;
-  //  }
 
   uint8_t *p_pkt = (uint8_t *) malloc(BASE_MESSAGE_SIZE + TIME_MESSAGE_SIZE);
   if (p_pkt == NULL) {
     ESP_LOGW(TAG, "%s: Failed to get memory for time sync message. Skipping this round.", __func__);
-
     return;
   }
 
@@ -168,38 +156,23 @@ void time_sync_msg_cb(void *args) {
   base_message_tx.sent.sec = now / 1000000;
   base_message_tx.sent.usec = now - base_message_tx.sent.sec * 1000000;
   base_message_tx.size = TIME_MESSAGE_SIZE;
+
   rc1 = base_message_serialize(&base_message_tx, (char *) &p_pkt[0], BASE_MESSAGE_SIZE);
   if (rc1) {
     ESP_LOGE(TAG, "Failed to serialize base message for time");
-
+    free(p_pkt);
     return;
   }
 
-  //  memset(&time_message_tx, 0, sizeof(time_message_tx));
-  //  result = time_message_serialize(&time_message_tx,
-  //  &p_pkt[BASE_MESSAGE_SIZE],
-  //                                  TIME_MESSAGE_SIZE);
-  //  if (result) {
-  //    ESP_LOGI(TAG, "Failed to serialize time message");
-  //
-  //    return;
-  //  }
-
-  rc1 = netconn_write(lwipNetconn, p_pkt, BASE_MESSAGE_SIZE + TIME_MESSAGE_SIZE, NETCONN_NOCOPY);
-  if (rc1 != ERR_OK) {
-    ESP_LOGW(TAG, "error writing timesync msg");
-
-    return;
-  }
-
+  // NETCONN_COPY makes lwIP copy the buffer; the old NETCONN_NOCOPY +
+  // immediate free() transmitted from freed memory and corrupted timing.
+  rc1 = netconn_write(lwipNetconn, p_pkt, BASE_MESSAGE_SIZE + TIME_MESSAGE_SIZE, NETCONN_COPY);
   free(p_pkt);
 
-  //  ESP_LOGI(TAG, "%s: sent time sync message", __func__);
-
-  //  xSemaphoreGiveFromISR(timeSyncSemaphoreHandle, &xHigherPriorityTaskWoken);
-  //  if (xHigherPriorityTaskWoken) {
-  //    portYIELD_FROM_ISR();
-  //  }
+  if (rc1 != ERR_OK) {
+    ESP_LOGW(TAG, "error writing timesync msg");
+    return;
+  }
 }
 
 /**
@@ -637,7 +610,7 @@ void http_get_task(void *pvParameters) {
 
       continue;
     }
-    rc1 = netconn_write(lwipNetconn, hello_message_serialized, base_message_rx.size, NETCONN_NOCOPY);
+    rc1 = netconn_write(lwipNetconn, hello_message_serialized, base_message_rx.size, NETCONN_COPY);
     if (rc1 != ERR_OK) {
       ESP_LOGE(TAG, "netconn failed to send hello message");
 
